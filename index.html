@@ -56,7 +56,10 @@ function activeShiftOrder(){
   order.splice(order.indexOf(6),1);order.splice(order.indexOf(7)+1,0,6);
  }
  if(isDone(24)&&!isDone(25)&&[6,7,8,9,10].includes(next(25))&&order.includes(25)){
-  order.splice(order.indexOf(25),1);order.push(25);
+  order.splice(order.indexOf(25),1);
+  // If 29 is currently in positions 1–4, finish deferred 25 before moving 29.
+  if(order.includes(29)&&!isDone(29)&&[1,2,3,4].includes(currentIndex(29)))order.splice(order.indexOf(29),0,25);
+  else order.push(25);
  }
  return order;
 }
