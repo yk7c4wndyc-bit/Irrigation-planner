@@ -10,7 +10,8 @@ if(!data||!Array.isArray(data.pivots)||data.pivots.length!==2)data=structuredClo
 data.pivots.forEach((p,i)=>{p.name||=DEFAULT.pivots[i].name;p.type||=DEFAULT.pivots[i].type;p.bounds||=[];p.observations||=[];p.direction||=1;if(!(p.sprayRadiusMetres>0))p.sprayRadiusMetres=null;});
 // Fill missing centres from the confirmed 14 Nov export; preserve device edits.
 data.pivots.forEach((p,i)=>{if(!p.centre)p.centre=structuredClone(DEFAULT.pivots[i].centre);});
-let selected=0,placing=null,pivotLayer=null,visible=true,refresh=null,review=null,reviewLayer=null;
+let armPicker=null;
+ let selected=0,placing=null,pivotLayer=null,visible=true,refresh=null,review=null,reviewLayer=null;
 const el=id=>document.getElementById(id),norm=x=>((x%360)+360)%360;
 const angle=(a,b)=>norm(Math.atan2((b.lng-a.lng)*Math.cos(a.lat*Math.PI/180),b.lat-a.lat)*180/Math.PI);
 const cw=(a,b)=>norm(b-a),ccw=(a,b)=>norm(a-b);
@@ -116,6 +117,53 @@ function simulate(p,when){
  return {angle:norm(a0+pos),direction:d,uncalibrated:tries>=2000};
 }
 function sprayPoint(c,b,r){const t=b*Math.PI/180,lat=c.lat*Math.PI/180,d=r/6371000,la=Math.asin(Math.sin(lat)*Math.cos(d)+Math.cos(lat)*Math.sin(d)*Math.cos(t)),lo=c.lng*Math.PI/180+Math.atan2(Math.sin(t)*Math.sin(d)*Math.cos(lat),Math.cos(d)-Math.sin(lat)*Math.sin(la));return [la*180/Math.PI,lo*180/Math.PI];}
+function armLength(p){
+ return p.armLengthMetres>0?p.armLengthMetres:p.tip?map.distance([p.centre.lat,p.centre.lng],[p.tip.lat,p.tip.lng]):null;
+}
+function saveArmTip(p,pt){
+ const length=armLength(p)||map.distance([p.centre.lat,p.centre.lng],[pt.lat,pt.lng]);
+ if(!(length>0))return false;
+ p.armLengthMetres=length;
+ const end=sprayPoint(p.centre,angle(p.centre,pt),length);
+ p.tip={lat:end[0],lng:end[1]};return true;
+}
+function startArmPicker(p,onSave,onCancel=()=>{}){
+ if(armPicker)armPicker();
+ const length=armLength(p),host=map.getContainer();
+ const previousTransform=host.style.getPropertyValue('transform'),priority=host.style.getPropertyPriority('transform');
+ host.style.setProperty('transform','none','important');
+ const overlay=document.createElement('div');
+ overlay.style.cssText='position:absolute;inset:0;z-index:1100;touch-action:none;cursor:crosshair;user-select:none;';
+ const hint=document.createElement('div');
+ hint.style.cssText='position:absolute;top:8px;left:50%;transform:translateX(-50%);max-width:90%;background:#173e2e;color:white;padding:8px;border-radius:8px;text-align:center;pointer-events:none;';
+ hint.textContent=length?'Slide your finger to rotate the pivot. Release to save.':'First setup: touch the actual outer end of the arm. Release to set its length.';
+ const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';cancel.style.cssText='position:absolute;bottom:12px;right:12px;z-index:1;';
+ overlay.append(hint,cancel);host.appendChild(overlay);
+ const preview=L.polyline([],{color:'#fff',weight:6,opacity:1,interactive:false}).addTo(map);
+ let pointer=null,pt=null;
+ const cleanup=()=>{
+  if(armPicker!==cleanup)return;
+  armPicker=null;overlay.remove();map.removeLayer(preview);
+  if(previousTransform)host.style.setProperty('transform',previousTransform,priority);else host.style.removeProperty('transform');
+  if(typeof applyHeadingCamera==='function')applyHeadingCamera();
+ };
+ armPicker=cleanup;
+ const update=e=>{
+  const target=map.mouseEventToLatLng(e);
+  const distance=map.distance([p.centre.lat,p.centre.lng],target);
+  if(distance<2){pt=null;preview.setLatLngs([]);return;}
+  const a=angle(p.centre,target),end=sprayPoint(p.centre,a,length||distance);
+  pt={lat:end[0],lng:end[1]};
+  preview.setLatLngs([[p.centre.lat,p.centre.lng],end]);preview.bringToFront();
+ };
+ cancel.addEventListener('pointerdown',e=>e.stopPropagation());
+ cancel.addEventListener('click',e=>{e.stopPropagation();cleanup();onCancel();});
+ overlay.addEventListener('pointerdown',e=>{if(e.target===cancel||pointer!==null||e.button!==0)return;e.preventDefault();e.stopPropagation();pointer=e.pointerId;overlay.setPointerCapture(pointer);update(e);});
+ overlay.addEventListener('pointermove',e=>{if(e.pointerId!==pointer)return;e.preventDefault();e.stopPropagation();update(e);});
+ overlay.addEventListener('pointerup',e=>{if(e.pointerId!==pointer)return;e.preventDefault();e.stopPropagation();update(e);pointer=null;if(!pt)return;const final=pt;cleanup();onSave(final);});
+ overlay.addEventListener('pointercancel',()=>{pointer=null;pt=null;preview.setLatLngs([]);});
+ overlay.addEventListener('click',e=>e.stopPropagation());
+}
 function coveragePoints(p,r){
  if(!(r>0))return null;
  if(p.type==='circle')return Array.from({length:121},(_,i)=>sprayPoint(p.centre,i*3,r));
@@ -134,7 +182,7 @@ function draw(){
   L.circleMarker(centre,{radius:7,color:'#fff',fillColor:i?'#e6a0ff':'#75edfc',fillOpacity:1,weight:2}).addTo(pivotLayer).bindTooltip(p.name+' centre');
   const prediction=simulate(p,now);
   const tip=p.tip,last=p.observations.at(-1),observed=last?.angle??(tip?angle(p.centre,tip):null);
-  const length=tip?map.distance(centre,[tip.lat,tip.lng]):90;
+  const length=armLength(p)||90;
   const radius=p.sprayRadiusMetres||(tip?length:null),outline=coveragePoints(p,radius);
   if(outline)L.polygon(outline,{color:'#37b7ff',weight:3,fillColor:'#2389ce',fillOpacity:0.10,dashArray:p.sprayRadiusMetres?null:'7 6'}).addTo(pivotLayer).bindTooltip(p.name+' coverage — '+(p.sprayRadiusMetres?'outer spray limit':'estimated from arm')+' ('+Math.round(radius)+' m)');
   if(p.type==='sector'&&p.bounds?.length){
@@ -182,6 +230,11 @@ function form(){
 function pointPlace(mode){
  if(mode.startsWith('limit')&&data.pivots[selected].type!=='sector')return;
  if(!map){alert('Map is unavailable');return;}
+ if(mode==='arm'){
+  const p=data.pivots[selected];if(!p.centre){alert('Mark the fixed centre first.');return;}
+  placing=null;el('pivotDialog').close();
+  startArmPicker(p,pt=>{placing='arm';sample(pt);});return;
+ }
  placing=mode;
  alert('Tap the '+(mode==='arm'?'outer end of the pivot arm':mode==='centre'?'fixed pivot centre':mode==='spray'?'outermost reach of the spray':'turning limit')+' on the map to save its position.');
  el('pivotStatus').textContent='Tap the location on the map to mark '+mode+'.';
@@ -192,10 +245,10 @@ function sample(atPoint){
  const before=structuredClone(data);
  const p=data.pivots[selected],pt={lat:atPoint.lat,lng:atPoint.lng},mode=placing;
  placing=null;
- if(mode==='centre'){p.centre=pt;p.tip=null;p.observations=[];p.bounds=[];p.sprayRadiusMetres=null;}
+ if(mode==='centre'){p.centre=pt;p.tip=null;p.armLengthMetres=null;p.observations=[];p.bounds=[];p.sprayRadiusMetres=null;}
  else if(!p.centre){alert('Mark the fixed centre first.');form();return;}
  else if(mode==='arm'){
-  p.tip=pt;const a=angle(p.centre,pt),now=Date.now();
+  if(!saveArmTip(p,pt)){alert('Invalid arm position. Nothing saved.');return false;}const a=angle(p.centre,pt),now=Date.now();
   const prev=p.observations.at(-1),d=Number(el('pivotDirection').value)||p.direction||1;
   if(prev&&now>prev.at){
    const hours=runHours(prev.at,now);
@@ -223,7 +276,7 @@ function sample(atPoint){
  if(!persist()){data=before;form();return false;}
  visible=true;form();
  const names={centre:'Pivot centre',arm:'Pivot arm position',limit1:'First turning limit',limit2:'Second turning limit',spray:'Outer spray limit'};
- const value=mode==='spray'?Math.round(p.sprayRadiusMetres)+' m from centre':mode.startsWith('limit')?angle(p.centre,pt).toFixed(1)+'°':pt.lat.toFixed(5)+', '+pt.lng.toFixed(5);
+ const value=mode==='spray'?Math.round(p.sprayRadiusMetres)+' m from centre':(mode==='arm'||mode.startsWith('limit'))?angle(p.centre,pt).toFixed(1)+'°':pt.lat.toFixed(5)+', '+pt.lng.toFixed(5);
  const oldNotice=document.getElementById('pivotMapSavedNotice');if(oldNotice)oldNotice.remove();
  const notice=document.createElement('div');notice.id='pivotMapSavedNotice';
  notice.style.cssText='position:absolute;z-index:2200;top:18%;left:50%;transform:translateX(-50%);padding:14px 17px;border-radius:12px;border:2px solid #8af0ad;background:#173e2e;color:#fff;box-shadow:0 4px 20px #000b;font-weight:750;max-width:85%;text-align:center;pointer-events:none';
@@ -290,7 +343,7 @@ function markCentreGPS(){
   const message='GPS centre reading for '+p.name+':\n'+lat.toFixed(6)+', '+lng.toFixed(6)+'\nEstimated accuracy: ±'+metres+' m.'+warning+'\n\nSave this as the pivot centre?'+(p.centre?'\n\nThis will replace the existing centre and clear the arm observations and turning limits.':'');
   if(!confirm(message))return;
   if(selected!==pivotIndex){alert('Pivot selection changed. Please retry.');return;}
-  p.centre={lat,lng};p.tip=null;p.observations=[];p.bounds=[];p.sprayRadiusMetres=null;
+  p.centre={lat,lng};p.tip=null;p.armLengthMetres=null;p.observations=[];p.bounds=[];p.sprayRadiusMetres=null;
   persist();form();
   if(map){map.panTo([lat,lng]);draw();}
   alert('✓ Pivot centre saved using GPS (estimated accuracy ±'+metres+' m).');
@@ -305,11 +358,11 @@ function addUI(){
  const quickButton=el('quickOpenPivots');
  if(quickButton)quickButton.onclick=()=>{el('quickPlanningDialog').close();openDialog();};
  const dlg=document.createElement('dialog');dlg.id='pivotDialog';dlg.style.cssText='width:min(430px,95vw);max-height:90dvh;overflow:auto;background:#152c27;color:white;border:2px solid #91bea6;border-radius:14px;padding:16px;z-index:5000';
- dlg.innerHTML='<h3>🌀 Pivot tracking</h3><p class="small">For GPS arm marking, stand at the outer end of the arm. For map marking, tap its outer end on the map after closing this panel.</p>'+
+ dlg.innerHTML='<h3>🌀 Pivot tracking</h3><p class="small">For GPS arm marking, stand at the outer end of the arm. For map marking, slide your finger to rotate the pivot. Release to save. The saved arm length stays fixed.</p>'+
  '<label>Pivot<select id="pivotSelect"><option value="0">Full-circle pivot</option><option value="1">Back-and-forth pivot</option></select></label>'+
  '<label>Pattern<select id="pivotType"><option value="circle">Full circle</option><option value="sector">Back and forth (sector)</option></select></label>'+
  '<label>Common start time<input id="pivotStart" type="time"></label><label>Common stop time<input id="pivotEnd" type="time"></label>'+
- '<div class="bar"><button id="pivotCentre" type="button">Mark centre on map</button><button id="pivotCentreGPS" type="button">Use current GPS for centre</button><button id="pivotArmGPS" type="button">Mark arm at my GPS location</button><button id="pivotArm" type="button">Mark arm on map</button><button id="pivotSpray" type="button">Mark outer spray limit on map</button><button id="pivotSprayGPS" type="button">Use GPS for outer spray limit</button><button id="pivotLimit1" type="button">Mark first limit</button><button id="pivotLimit2" type="button">Mark second limit</button></div>'+
+ '<div class="bar"><button id="pivotCentre" type="button">Mark centre on map</button><button id="pivotCentreGPS" type="button">Use current GPS for centre</button><button id="pivotArmGPS" type="button">Mark arm at my GPS location</button><button id="pivotArm" type="button">Mark current pivot position</button><button id="pivotSpray" type="button">Mark outer spray limit on map</button><button id="pivotSprayGPS" type="button">Use GPS for outer spray limit</button><button id="pivotLimit1" type="button">Mark first limit</button><button id="pivotLimit2" type="button">Mark second limit</button></div>'+
  '<label>Current direction<select id="pivotDirection"><option value="1">Clockwise</option><option value="-1">Anticlockwise</option></select></label>'+
  '<p class="small">For the back-and-forth pivot, the known speed is used for both directions until a new same-direction GPS or map observation measures the return speed. Check the turning limits and current direction.</p>'+
  '<label>Clockwise speed (degrees per running hour)<input id="pivotCW" type="number" min="0.01" step="0.01" placeholder="Unknown"></label>'+
@@ -377,7 +430,7 @@ function recordReviewPosition(index,pt,dir,recalibrate=true){
    if(rate>0&&rate<=80){if(dir===1)p.speedCW=rate;else p.speedCCW=rate;}
   }
  }
- p.tip=pt;p.direction=dir;
+ if(!saveArmTip(p,pt)){data=before;return false;}p.direction=dir;
  p.observations.push({at:now,angle:a,direction:dir});
  p.observations=p.observations.slice(-200);
  if(!persist()){data=before;return false;}
@@ -385,7 +438,7 @@ function recordReviewPosition(index,pt,dir,recalibrate=true){
 }
 function closeReview(success){
  if(!review)return;
- const current=review;review=null;
+ const current=review;review=null;if(armPicker)armPicker();
  if(reviewLayer){reviewLayer.clearLayers();map.removeLayer(reviewLayer);reviewLayer=null;}
  current.panel.remove();
  map.off('click',current.onMapClick);
@@ -399,7 +452,7 @@ function reviewAfterLateral(n,continueNavigation){
  if(review)closeReview(false);
  selected=index;visible=true;draw();
  const p=data.pivots[index],prediction=simulate(p,Date.now()),last=p.observations.at(-1);
- const radius=p.sprayRadiusMetres||(p.tip?map.distance([p.centre.lat,p.centre.lng],[p.tip.lat,p.tip.lng]):100);
+ const radius=p.sprayRadiusMetres||armLength(p)||100;
  const outline=coveragePoints(p,Math.max(radius,50));
  const points=outline?.length?outline:[[p.centre.lat,p.centre.lng],sprayPoint(p.centre,0,radius),sprayPoint(p.centre,180,radius)];
  const previousTransform=el('map').style.transform;
@@ -438,7 +491,7 @@ function reviewAfterLateral(n,continueNavigation){
  map.on('click',onMapClick);
  correct.onclick=()=>{
   if(!prediction||prediction.uncalibrated)return;
-  const point=sprayPoint(p.centre,prediction.angle,radius);
+  const point=sprayPoint(p.centre,prediction.angle,armLength(p)||radius);
   if(recordReviewPosition(index,{lat:point[0],lng:point[1]},Number(direction.value),false))closeReview(true);
  };
  gps.onclick=()=>{
@@ -454,14 +507,14 @@ function reviewAfterLateral(n,continueNavigation){
   },err=>{gps.disabled=false;gps.textContent='📍 Mark arm tip at my GPS';alert('Could not get GPS: '+err.message);},{enableHighAccuracy:true,timeout:20000,maximumAge:0});
  };
  adjust.onclick=()=>{
-  review.adjusting=true;panel.style.top='2%';detail.textContent='Tap the ACTUAL arm tip on the map. You will confirm before saving.';bar.style.display='none';
-  const back=document.createElement('button');back.textContent='Cancel adjustment';back.onclick=()=>{review.adjusting=false;detail.textContent='Choose Correct or Adjust position.';bar.style.display='flex';back.remove();};panel.appendChild(back);
+  review.adjusting=false;panel.style.display='none';
+  startArmPicker(p,pt=>{if(recordReviewPosition(index,pt,Number(direction.value)))closeReview(true);else panel.style.display='';},()=>{panel.style.display='';});
  };
  cancel.onclick=()=>closeReview(true);
  return true;
 }
 
 function openDialog(){form();const notice=el('pivotSettingsSaved');if(notice)notice.hidden=true;el('pivotDialog').showModal();}
-window.irrigationPivots={authorizeNextRun,reviewAfterLateral,isReviewing:()=>!!review,exportData:()=>structuredClone(data),importData:value=>{if(value&&Array.isArray(value.pivots)&&value.pivots.length===2){data=value;persist();form();}}};
+window.irrigationPivots={authorizeNextRun,reviewAfterLateral,isReviewing:()=>!!review||!!armPicker,exportData:()=>structuredClone(data),importData:value=>{if(value&&Array.isArray(value.pivots)&&value.pivots.length===2){data=value;persist();form();}}};
 addUI();
 })();
