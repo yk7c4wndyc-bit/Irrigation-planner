@@ -55,17 +55,14 @@ function activeShiftOrder(){
  if(state.fenceUp&&order.includes(6)&&order.includes(7)){
   order.splice(order.indexOf(6),1);order.splice(order.indexOf(7)+1,0,6);
  }
- if(state.lateral26FirstDay===state.day&&order.includes(25)){
+ if(isDone(24)&&!isDone(25)&&[6,7,8,9,10].includes(next(25))&&order.includes(25)){
   order.splice(order.indexOf(25),1);order.push(25);
  }
  return order;
 }
 function decideAfterLateral24(){
- if(state.lateral26DecisionDay===state.day)return;
  state.lateral26DecisionDay=state.day;
- if(!locationPoint||isDone(25)||isDone(26))return;
- const here=[locationPoint.lat,locationPoint.lng],a=target(25),b=target(26);
- if(a&&b&&distanceM(here,b)<(distanceM(here,a)/1.2))state.lateral26FirstDay=state.day;
+ state.lateral26FirstDay=!isDone(25)&&[6,7,8,9,10].includes(next(25))?state.day:null;
 }
 function nextUnfinishedAfter(n){
  // A day's final move is determined by outstanding work, never by a lateral number.
