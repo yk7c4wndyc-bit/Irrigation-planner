@@ -214,6 +214,91 @@ function attachPositionLongPress(element,n){
 }
 function currentIndex(n){const p=state.currentPositions?.[n];return Number.isInteger(p)&&p>=1&&p<=route(n).length?p:(isDone(n)?next(n):(state.day===1?1:(next(n)+route(n).length-2)%route(n).length+1));}
 function currentPoint(n){return route(n)[currentIndex(n)-1];}
+function curvedTransferPath(start,end,startHeading,endHeading){
+ const tau=2*Math.PI,mod=a=>((a%tau)+tau)%tau,phi=endHeading;
+ const goal=[end[0]-4*Math.cos(phi),end[1]-4*Math.sin(phi)];
+ const dx=goal[0]-start[0],dy=goal[1]-start[1],theta=Math.atan2(dy,dx);
+ let best=null;
+ for(const radius of [4,3]){
+  const a=mod(startHeading-theta),b=mod(endHeading-theta),d=Math.hypot(dx,dy)/radius;
+  const sa=Math.sin(a),sb=Math.sin(b),ca=Math.cos(a),cb=Math.cos(b),cab=Math.cos(a-b);
+  const candidates=[];
+  const add=(type,t,p,q)=>{if([t,p,q].every(Number.isFinite))candidates.push({type,parts:[mod(t),type[1]==='S'?p:mod(p),mod(q)]});};
+  let p2=2+d*d-2*cab+2*d*(sa-sb);
+  if(p2>=-1e-9){let p=Math.sqrt(Math.max(0,p2)),tmp=Math.atan2(cb-ca,d+sa-sb);add('LSL',-a+tmp,p,b-tmp);}
+  p2=2+d*d-2*cab+2*d*(sb-sa);
+  if(p2>=-1e-9){let p=Math.sqrt(Math.max(0,p2)),tmp=Math.atan2(ca-cb,d-sa+sb);add('RSR',a-tmp,p,-b+tmp);}
+  p2=-2+d*d+2*cab+2*d*(sa+sb);
+  if(p2>=-1e-9){let p=Math.sqrt(Math.max(0,p2)),tmp=Math.atan2(-ca-cb,d+sa+sb)-Math.atan2(-2,p);add('LSR',-a+tmp,p,-b+tmp);}
+  p2=d*d-2+2*cab-2*d*(sa+sb);
+  if(p2>=-1e-9){let p=Math.sqrt(Math.max(0,p2)),tmp=Math.atan2(ca+cb,d-sa-sb)-Math.atan2(2,p);add('RSL',a-tmp,p,b-tmp);}
+  let t0=(6-d*d+2*cab+2*d*(sa-sb))/8;
+  if(Math.abs(t0)<=1){let p=mod(tau-Math.acos(t0)),t=mod(a-Math.atan2(ca-cb,d-sa+sb)+p/2);add('RLR',t,p,a-b-t+p);}
+  t0=(6-d*d+2*cab+2*d*(-sa+sb))/8;
+  if(Math.abs(t0)<=1){let p=mod(tau-Math.acos(t0)),t=mod(-a-Math.atan2(ca-cb,d+sa-sb)+p/2);add('LRL',t,p,b-a-t+p);}
+  for(const c of candidates){
+   const length=radius*c.parts.reduce((x,y)=>x+y,0)+4;
+   const score=length+(radius===3?2:0);
+   if(best&&score>=best.score)continue;
+   let x=start[0],y=start[1],heading=startHeading,points=[[x,y]];
+   for(let k=0;k<3;k++){
+    const type=c.type[k],seg=c.parts[k]*radius;
+    const steps=Math.max(1,Math.ceil(seg/(type==='S'?3:.45)));
+    const ds=seg/steps,turn=type==='L'?1:type==='R'?-1:0;
+    for(let j=0;j<steps;j++){
+     if(turn===0){x+=ds*Math.cos(heading);y+=ds*Math.sin(heading);}
+     else{const next=heading+turn*ds/radius;x+=radius/turn*(Math.sin(next)-Math.sin(heading));y+=radius/turn*(Math.cos(heading)-Math.cos(next));heading=next;}
+     points.push([x,y]);
+    }
+   }
+   if(Math.hypot(x-goal[0],y-goal[1])>1e-5||Math.abs(Math.atan2(Math.sin(heading-phi),Math.cos(heading-phi)))>1e-5)continue;
+   points[points.length-1]=goal;points.push(end);
+   best={score,length,points,radius,type:c.type};
+  }
+ }
+ return best;
+}
+let transferGuide=null,transferGuideLine=null;
+function guideHeading(n,p,t,returning,atEnd=false){
+ const point=atEnd?t:p, e=equipment[n], eastScale=111320*Math.cos(point[0]*Math.PI/180);
+ if(returning){
+  // Clockwise return follows the tangent perpendicular to the pipe, not the drop chord.
+  const east=(point[1]-e.lng)*eastScale,north=(point[0]-e.lat)*111195;
+  if(Math.hypot(east,north)>.5)return Math.atan2(-east,north);
+  return null;
+ }
+ const east=(t[1]-p[1])*eastScale,north=(t[0]-p[0])*111195;
+ return Math.hypot(east,north)>.5?Math.atan2(north,east):null;
+}
+function prepareTransferGuide(from,to,drop,departure){
+ transferGuide=null;
+ const pickup=currentPoint(to),dest=target(to);
+ if(!drop||!pickup||!dest||!Number.isFinite(departure)||distanceM(drop,pickup)<.5)return;
+ const arrival=guideHeading(to,pickup,dest,isClockwiseReturn(to));
+ if(!Number.isFinite(arrival))return;
+ const scale=111320*Math.cos(drop[0]*Math.PI/180);
+ const end=[(pickup[1]-drop[1])*scale,(pickup[0]-drop[0])*111195];
+ const path=curvedTransferPath([0,0],end,departure,arrival);
+ if(!path)return;
+ transferGuide={from,to,day:state.day,pickup,arrived:false,points:path.points.map(([x,y])=>[drop[0]+y/111195,drop[1]+x/scale])};
+}
+function activeTransferGuide(){
+ const g=transferGuide;
+ return g&&g.day===state.day&&g.to===selected&&!g.arrived&&!isDone(selected)&&isDone(g.from)&&!isSkipped(g.from)&&lastMoved()===g.from?g:null;
+}
+function drawTransferGuide(){
+ transferGuideLine=null;
+ const g=activeTransferGuide();if(!g)return;
+ transferGuideLine=L.polyline(g.points,{color:'#72ff8b',weight:4,opacity:.95,dashArray:'9,5',interactive:false}).addTo(positionLayer);
+}
+function checkTransferArrival(here){
+ const g=activeTransferGuide();
+ if(g&&distanceM(here,g.pickup)<=5){
+  g.arrived=true;
+  if(transferGuideLine){positionLayer.removeLayer(transferGuideLine);transferGuideLine=null;}
+ }
+}
+
 let lastCameraAt=0,overviewStart=null,overviewActive=false;
 function fitMovement(includeGPS=true,force=false){
  if(window.irrigationPivots?.isReviewing?.())return;
@@ -230,7 +315,8 @@ function fitMovement(includeGPS=true,force=false){
   // Beyond the work area, follow the vehicle rather than trying to show the distant lateral.
   map.setView(here,17,{animate:false});return;
  }
- const bounds=L.latLngBounds([here,dest]);
+ const guide=activeTransferGuide();
+ const bounds=L.latLngBounds([here,dest,...(guide?guide.points:[])]);
  if(headingLock){
   // The Leaflet map is enlarged to 142% and CSS-rotated. Only its central
   // inscribed circle stays visible at every compass angle.
@@ -484,6 +570,8 @@ function skipClockwiseReturn(n){
 function setDone(n,done){if(state.paused){msg("Resume rotation first.");return;}
  if(done){
   if(state.completed[n])return;
+  const departurePickup=currentPoint(n),departureDrop=target(n),departureHeading=departurePickup&&departureDrop?guideHeading(n,departurePickup,departureDrop,isClockwiseReturn(n),true):null;
+  transferGuide=null;
   finishShiftTiming(n);
   state.skipped??={};delete state.skipped[n];
   state.pendingReturns??={};
@@ -493,7 +581,7 @@ function setDone(n,done){if(state.paused){msg("Resume rotation first.");return;}
   if(allLateralsAccountedFor())finishDayTiming();
   persist();
   const continueShift=()=>{
-   if(!allLateralsAccountedFor()&&nextUnit!==undefined){overviewActive=true;overviewStart=locationPoint?[locationPoint.lat,locationPoint.lng]:null;setSelected(nextUnit,true);}
+   if(!allLateralsAccountedFor()&&nextUnit!==undefined){prepareTransferGuide(n,nextUnit,departureDrop,departureHeading);overviewActive=true;overviewStart=locationPoint?[locationPoint.lat,locationPoint.lng]:null;setSelected(nextUnit,true);}
    else {show();msg('Rotation complete — all 29 laterals moved or skipped.');announceRotationComplete();}
   };
   const reviewPivot=()=>{
@@ -529,7 +617,7 @@ function nextPickupArrow(drop){
  const angle=Math.atan2(b.y-a.y,b.x-a.x)*180/Math.PI;
  return '<div class="next-pickup-arrow" style="transform:rotate('+angle+'deg)" title="Next pickup: lateral '+unit+'"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 3 L15 8 L1 13 L4 8 Z" fill="#72ff8b" stroke="#173b34" stroke-width="1.5" stroke-linejoin="round"/></svg></div>';
 }
-function renderMap(){if(!map)return;drawAdjustments();positionLayer.clearLayers();outlineLayer.clearLayers();allLayer.clearLayers();if($('showPaddocks').checked){for(const pad of base.sourceLayout.paddocks){L.polygon(pad.points,{color:'#f8e5aa',weight:1,fillOpacity:.02}).addTo(outlineLayer).bindTooltip(pad.name);}}for(const e of base.sourceLayout.obstacles||[]){L.circleMarker([e.lat,e.lng],{radius:5,color:e.type==='pole'?'#f34949':'#fff4aa',fillOpacity:.85}).addTo(outlineLayer).bindTooltip(e.type==='pole'?'Power pole':'Water trough');}for(const n of ids){const p=target(n),e=equipment[n];if(!p)continue;if(n!==selected){const marker=L.marker(p,{icon:icon(n),zIndexOffset:0}).addTo(positionLayer);marker.bindPopup(`${e.name}: target position ${next(n)} / ${route(n).length}`);marker.on('click',()=>setSelected(n));marker.on('contextmenu',e=>{L.DomEvent.stop(e);openPositionPicker(n);});attachPositionLongPress(marker.getElement(),n);}if(n!==selected&&$('showCoverage').checked&&typeof e.throw==='number')L.circle(p,{radius:e.throw,color:n===selected?'#3be0c2':'#56c9ec',weight:n===selected?2:1,fillOpacity:(n===selected?0.13:0.045),interactive:false}).addTo(positionLayer);}if($('showAll').checked){for(const [i,p] of route(selected).entries()){const positionNumber=i+1;const isTarget=positionNumber===next(selected);L.marker(p,{interactive:false,zIndexOffset:isTarget?1100:700,icon:L.divIcon({className:'',html:`<div class="saved-route-number${isTarget?' is-target':''}" aria-label="Position ${positionNumber}">${positionNumber}</div>`,iconSize:[26,26],iconAnchor:isTarget?[1,27]:[13,13]})}).addTo(allLayer);}}const crosshairPosition=target(selected);if(crosshairPosition){targetCrosshair=L.marker(crosshairPosition,{interactive:false,zIndexOffset:950,icon:L.divIcon({className:'',html:'<div class="lateral-crosshair current-crosshair" aria-label="Selected lateral target">'+nextPickupArrow(crosshairPosition)+'</div>',iconSize:[60,60],iconAnchor:[30,30]})}).addTo(positionLayer);}drawMovement();drawHydrants();if(selected===13&&route(13).length>1){L.polyline(route(13),{color:'#ffd07b',weight:2,opacity:.7,dashArray:'5,7'}).addTo(allLayer);} }
+function renderMap(){if(!map)return;drawAdjustments();positionLayer.clearLayers();outlineLayer.clearLayers();allLayer.clearLayers();if($('showPaddocks').checked){for(const pad of base.sourceLayout.paddocks){L.polygon(pad.points,{color:'#f8e5aa',weight:1,fillOpacity:.02}).addTo(outlineLayer).bindTooltip(pad.name);}}for(const e of base.sourceLayout.obstacles||[]){L.circleMarker([e.lat,e.lng],{radius:5,color:e.type==='pole'?'#f34949':'#fff4aa',fillOpacity:.85}).addTo(outlineLayer).bindTooltip(e.type==='pole'?'Power pole':'Water trough');}for(const n of ids){const p=target(n),e=equipment[n];if(!p)continue;if(n!==selected){const marker=L.marker(p,{icon:icon(n),zIndexOffset:0}).addTo(positionLayer);marker.bindPopup(`${e.name}: target position ${next(n)} / ${route(n).length}`);marker.on('click',()=>setSelected(n));marker.on('contextmenu',e=>{L.DomEvent.stop(e);openPositionPicker(n);});attachPositionLongPress(marker.getElement(),n);}if(n!==selected&&$('showCoverage').checked&&typeof e.throw==='number')L.circle(p,{radius:e.throw,color:n===selected?'#3be0c2':'#56c9ec',weight:n===selected?2:1,fillOpacity:(n===selected?0.13:0.045),interactive:false}).addTo(positionLayer);}if($('showAll').checked){for(const [i,p] of route(selected).entries()){const positionNumber=i+1;const isTarget=positionNumber===next(selected);L.marker(p,{interactive:false,zIndexOffset:isTarget?1100:700,icon:L.divIcon({className:'',html:`<div class="saved-route-number${isTarget?' is-target':''}" aria-label="Position ${positionNumber}">${positionNumber}</div>`,iconSize:[26,26],iconAnchor:isTarget?[1,27]:[13,13]})}).addTo(allLayer);}}const crosshairPosition=target(selected);if(crosshairPosition){targetCrosshair=L.marker(crosshairPosition,{interactive:false,zIndexOffset:950,icon:L.divIcon({className:'',html:'<div class="lateral-crosshair current-crosshair" aria-label="Selected lateral target">'+nextPickupArrow(crosshairPosition)+'</div>',iconSize:[60,60],iconAnchor:[30,30]})}).addTo(positionLayer);}drawTransferGuide();drawMovement();drawHydrants();if(selected===13&&route(13).length>1){L.polyline(route(13),{color:'#ffd07b',weight:2,opacity:.7,dashArray:'5,7'}).addTo(allLayer);} }
 
 /* Planning notes are independent of rotation state and survive day/reset changes. */
 const adjustmentStorageKey='irrigation-position-adjustments-v1';
@@ -603,6 +691,7 @@ function updateDistance(){
  if(!locationPoint){$('distanceText').textContent='GPS not started.';label.textContent='Start GPS for distance';arrow.textContent='↑';return;}
  const destination=target(selected);if(!destination)return;
  const here=[locationPoint.lat,locationPoint.lng],exactMeters=distanceM(here,destination),meters=Math.round(exactMeters);
+  if(gpsWatch!==null)checkTransferArrival(here);
  if(gpsWatch!==null&&!isDone(selected)&&exactMeters<=2)dropButtonLatchedFor=selected;
  if(dropButtonLatchedFor===selected&&gpsWatch!==null&&!isDone(selected)){$('dropNow').hidden=false;const outside=exactMeters>2;$('dropNow').classList.toggle('out-of-range',outside);$('dropNowText').textContent=outside?'Lateral '+selected+' · outside 2 m — tap to confirm drop':'Lateral '+selected+' · tap to mark in position & go to next';$('dropNowAccuracy').textContent='GPS distance '+exactMeters.toFixed(1)+' m · accuracy ±'+Math.round(locationPoint.accuracy||0)+' m';}
  const accuracy=Math.round(locationPoint.accuracy||0);
@@ -769,6 +858,6 @@ window.addEventListener('error',e=>{msg('Application error: '+e.message);});try{
  }catch(e){console.warn('Irrigation run migration failed',e);}
 })();
 /* App release check; independent of irrigation data and safe if offline. */
-(()=>{const VERSION=12,stamp='2026-11-25';const status=()=>document.getElementById('appUpdateStatus');const load=document.getElementById('appLoadUpdate');const check=async()=>{if(status())status().textContent='Checking for updates…';try{const r=await fetch('version.json?check='+Date.now(),{cache:'no-store'});if(!r.ok)throw Error('Network unavailable');const v=await r.json();if(!Number.isInteger(v.version))throw Error('Invalid version');if(v.version>VERSION){status().textContent='Version '+v.version+' is available ('+(v.updated||'new release')+').';load.hidden=false;}else{status().textContent='Version '+VERSION+' is up to date.';load.hidden=true;}}catch(e){if(status())status().textContent='Could not check updates. Current version: '+VERSION+'.';}};document.getElementById('appCheckUpdate')?.addEventListener('click',check);load?.addEventListener('click',()=>{const url=new URL(location.href);url.searchParams.set('v',String(Date.now()));location.replace(url.toString());});window.addEventListener('load',check,{once:true});})();
+(()=>{const VERSION=13,stamp='2026-12-19';const status=()=>document.getElementById('appUpdateStatus');const load=document.getElementById('appLoadUpdate');const check=async()=>{if(status())status().textContent='Checking for updates…';try{const r=await fetch('version.json?check='+Date.now(),{cache:'no-store'});if(!r.ok)throw Error('Network unavailable');const v=await r.json();if(!Number.isInteger(v.version))throw Error('Invalid version');if(v.version>VERSION){status().textContent='Version '+v.version+' is available ('+(v.updated||'new release')+').';load.hidden=false;}else{status().textContent='Version '+VERSION+' is up to date.';load.hidden=true;}}catch(e){if(status())status().textContent='Could not check updates. Current version: '+VERSION+'.';}};document.getElementById('appCheckUpdate')?.addEventListener('click',check);load?.addEventListener('click',()=>{const url=new URL(location.href);url.searchParams.set('v',String(Date.now()));location.replace(url.toString());});window.addEventListener('load',check,{once:true});})();
 </script></body></html>
 
