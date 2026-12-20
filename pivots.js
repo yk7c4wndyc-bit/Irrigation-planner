@@ -131,6 +131,9 @@ function startArmPicker(p,onSave,onCancel=()=>{}){
  if(armPicker)armPicker();
  const length=armLength(p),host=map.getContainer();
  const previousTransform=host.style.getPropertyValue('transform'),priority=host.style.getPropertyPriority('transform');
+ // Disable Leaflet gestures while the arm is being positioned, then restore them.
+ const gestures=['dragging','touchZoom','doubleClickZoom','scrollWheelZoom','boxZoom','keyboard'].map(name=>({handler:map[name],enabled:!!map[name]?.enabled()}));
+ gestures.forEach(({handler})=>handler?.disable());
  host.style.setProperty('transform','none','important');
  const overlay=document.createElement('div');
  overlay.style.cssText='position:absolute;inset:0;z-index:1100;touch-action:none;cursor:crosshair;user-select:none;';
@@ -139,17 +142,20 @@ function startArmPicker(p,onSave,onCancel=()=>{}){
  hint.textContent=length?'Slide your finger to rotate the pivot. Release to save.':'First setup: touch the actual outer end of the arm. Release to set its length.';
  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';cancel.style.cssText='position:absolute;bottom:12px;right:12px;z-index:1;';
  overlay.append(hint,cancel);host.appendChild(overlay);
+ if(typeof L!=='undefined'&&L.DomEvent){L.DomEvent.disableClickPropagation(overlay);L.DomEvent.disableScrollPropagation(overlay);}
  const preview=L.polyline([],{color:'#fff',weight:6,opacity:1,interactive:false}).addTo(map);
  let pointer=null,pt=null;
+ if(length&&p.tip)preview.setLatLngs([[p.centre.lat,p.centre.lng],[p.tip.lat,p.tip.lng]]);
  const cleanup=()=>{
   if(armPicker!==cleanup)return;
   armPicker=null;overlay.remove();map.removeLayer(preview);
   if(previousTransform)host.style.setProperty('transform',previousTransform,priority);else host.style.removeProperty('transform');
+  gestures.forEach(({handler,enabled})=>{if(enabled)handler?.enable();});
   if(typeof applyHeadingCamera==='function')applyHeadingCamera();
  };
  armPicker=cleanup;
  const update=e=>{
-  const target=map.mouseEventToLatLng(e);
+  const target=map.containerPointToLatLng(map.mouseEventToContainerPoint(e));
   const distance=map.distance([p.centre.lat,p.centre.lng],target);
   if(distance<2){pt=null;preview.setLatLngs([]);return;}
   const a=angle(p.centre,target),end=sprayPoint(p.centre,a,length||distance);
@@ -158,10 +164,10 @@ function startArmPicker(p,onSave,onCancel=()=>{}){
  };
  cancel.addEventListener('pointerdown',e=>e.stopPropagation());
  cancel.addEventListener('click',e=>{e.stopPropagation();cleanup();onCancel();});
- overlay.addEventListener('pointerdown',e=>{if(e.target===cancel||pointer!==null||e.button!==0)return;e.preventDefault();e.stopPropagation();pointer=e.pointerId;overlay.setPointerCapture(pointer);update(e);});
+ overlay.addEventListener('pointerdown',e=>{if(e.target===cancel||pointer!==null||e.button!==0)return;e.preventDefault();e.stopPropagation();pointer=e.pointerId;overlay.setPointerCapture(pointer);/* Keep the existing arm angle until the finger actually moves. */});
  overlay.addEventListener('pointermove',e=>{if(e.pointerId!==pointer)return;e.preventDefault();e.stopPropagation();update(e);});
- overlay.addEventListener('pointerup',e=>{if(e.pointerId!==pointer)return;e.preventDefault();e.stopPropagation();update(e);pointer=null;if(!pt)return;const final=pt;cleanup();onSave(final);});
- overlay.addEventListener('pointercancel',()=>{pointer=null;pt=null;preview.setLatLngs([]);});
+ overlay.addEventListener('pointerup',e=>{if(e.pointerId!==pointer)return;e.preventDefault();e.stopPropagation();if(!pt)update(e);pointer=null;if(!pt)return;const final=pt;cleanup();onSave(final);});
+ overlay.addEventListener('pointercancel',()=>{pointer=null;pt=null;preview.setLatLngs(length&&p.tip?[[p.centre.lat,p.centre.lng],[p.tip.lat,p.tip.lng]]:[]);});
  overlay.addEventListener('click',e=>e.stopPropagation());
 }
 function coveragePoints(p,r){
