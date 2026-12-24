@@ -512,7 +512,7 @@ function announceRotationComplete(){
  const dialog=$('rotationCompleteDialog');
  $('rotationBackupNotice').textContent=saved?'Automatic backup saved in this browser. Use “Save latest backup to Files” when you want a separate iPhone Files copy.':'Could not save a browser backup. Use Export progress + routes to download a copy manually.';
  if(!dialog.open)dialog.showModal();
- if(saved)setTimeout(weeklyFilesBackupReminder,250);
+ // Keep automatic on-device backups without prompting for a Files copy.
 }
 // Pivot nozzle inspections are triggered by completing lateral 27, never on weekends.
 // Stored independently of shift progress so resetting or importing lateral routes
