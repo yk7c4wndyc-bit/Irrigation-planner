@@ -48,6 +48,7 @@ body.map-fullscreen #mapActions #mapUndo{flex:0 0 62px}
 <button type="button" id="quickAddGps">Add GPS reminder</button>
 
 <button type="button" id="quickOpenPivots">🌀 Pivots</button>
+<div style="padding:10px;border:1px solid #54716d;border-radius:9px"><strong>Lateral time popup</strong><label style="display:flex;align-items:center;gap:8px;margin:10px 0"><input type="checkbox" id="lateralPopupEnabled"> Show time after moving a lateral</label><label for="lateralPopupDuration">Display for <output id="lateralPopupDurationValue">5 seconds</output></label><input id="lateralPopupDuration" type="range" min="1" max="10" step="1" value="5" style="width:100%"><p class="small">Saved automatically on this device.</p></div>
 <div style="padding:10px;border:1px solid #54716d;border-radius:9px"><label for="defaultStartLateral" style="display:block;margin-bottom:6px">Default starting lateral</label><select id="defaultStartLateral" style="width:100%"></select><p class="small">Applies to the next shift day. Saved on this device.</p></div>
 <div style="padding:10px;border:1px solid #54716d;border-radius:9px"><strong>App version <span id="appVersion">17</span></strong><p class="small">Updated 29 December 2026</p><p class="small" id="appUpdateStatus">Checking for updates…</p><button type="button" id="appCheckUpdate">Check for updates</button><button type="button" id="appLoadUpdate" hidden>Load latest version</button></div>
 <button type="button" id="quickClosePlanning">Close</button>
@@ -456,16 +457,21 @@ function finishDayTiming(){
  }
 }
 let shiftResultTimeout;
+const lateralPopupKey="irrigationLateralPopupSettings";
+let lateralPopupSettings={enabled:true,duration:5};
+try{const saved=JSON.parse(localStorage.getItem(lateralPopupKey)||"null");if(saved&&typeof saved==="object"){lateralPopupSettings.enabled=saved.enabled!==false;lateralPopupSettings.duration=Math.max(1,Math.min(10,Math.round(Number(saved.duration)||5)));}}catch(e){}
+function saveLateralPopupSettings(){try{localStorage.setItem(lateralPopupKey,JSON.stringify(lateralPopupSettings));}catch(e){}}
 function showShiftResult(n,seconds,average){
  const panel=$('shiftResultPopup');if(!panel)return;
  clearTimeout(shiftResultTimeout);
+ if(!lateralPopupSettings.enabled){panel.hidden=true;return;}
  const difference=average===null?null:Math.round(seconds-average);
  panel.style.background=difference===null?'#193b45':difference<=0?'#166534':'#991b1b';
  $('shiftResultTitle').textContent='LATERAL '+n+' — MOVE COMPLETE';
  $('shiftResultTime').textContent=fmtShiftTime(seconds);
  $('shiftResultDifference').textContent=difference===null?'First recorded shift':(difference>0?'+':'')+difference+' seconds';
  $('shiftResultAverage').textContent=average===null?'Average will appear after the next move':difference<0?'Faster than average '+fmtShiftTime(average):difference>0?'Slower than average '+fmtShiftTime(average):'Exactly on average '+fmtShiftTime(average);
- panel.hidden=false;shiftResultTimeout=setTimeout(()=>panel.hidden=true,5000);
+ panel.hidden=false;shiftResultTimeout=setTimeout(()=>panel.hidden=true,lateralPopupSettings.duration*1000);
 }
 function showTimingHistory(){
  const host=$('timingHistory');if(!host)return;
@@ -862,6 +868,10 @@ function init(){
    $('quickToggleGpsMarkers').textContent=gpsToggle?gpsToggle.textContent:'GPS marker editing: OFF';
    $('quickPlanningDialog').showModal();
  };
+ const popupEnabled=$('lateralPopupEnabled'),popupDuration=$('lateralPopupDuration'),popupDurationValue=$('lateralPopupDurationValue');
+ popupEnabled.checked=lateralPopupSettings.enabled;popupDuration.value=String(lateralPopupSettings.duration);popupDuration.disabled=!lateralPopupSettings.enabled;popupDurationValue.textContent=lateralPopupSettings.duration+' seconds';
+ popupEnabled.onchange=()=>{lateralPopupSettings.enabled=popupEnabled.checked;popupDuration.disabled=!popupEnabled.checked;saveLateralPopupSettings();};
+ popupDuration.oninput=()=>{lateralPopupSettings.duration=Number(popupDuration.value);popupDurationValue.textContent=lateralPopupSettings.duration+' second'+(lateralPopupSettings.duration===1?'':'s');saveLateralPopupSettings();};
  $('quickClosePlanning').onclick=()=>$('quickPlanningDialog').close();
  $('quickToggleAdjustments').onclick=()=>{toggleAdjustmentVisibility();$('quickPlanningDialog').close();};
  $('quickAddAdjustment').onclick=()=>{$('quickPlanningDialog').close();openAdjustment();};
